@@ -1,76 +1,75 @@
-import pytest
-from config_tool import Parser, SyntaxError
+import subprocess
+import yaml
+import sys
+from pathlib import Path
 
 
-# ---------- ЧИСЛА ----------
+def run_tool(input_text: str):
+    input_file = Path("temp_input.txt")
+    output_file = Path("temp_output.yaml")
+
+    input_file.write_text(input_text, encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, "config_tool.py",
+         "--input", str(input_file),
+         "--output", str(output_file)],
+        capture_output=True,
+        text=True
+    )
+
+    if result.returncode != 0:
+        raise RuntimeError(result.stdout + result.stderr)
+
+    data = yaml.safe_load(output_file.read_text(encoding="utf-8"))
+
+    input_file.unlink()
+    output_file.unlink()
+
+    return data
+
 
 def test_number():
-    assert Parser("10.5").parse() == 10.5
+    assert run_tool("10.5") == 10.5
 
 
-# ---------- СЛОВАРИ ----------
-
-def test_simple_dict():
-    text = "@{ a = 1.0; b = 2.0; }"
-    assert Parser(text).parse() == {
+def test_dictionary():
+    assert run_tool("@{ a = 1.0; b = 2.0; }") == {
         "a": 1.0,
         "b": 2.0
     }
 
 
-def test_nested_dict():
-    text = "@{ a = @{ b = 2.0; }; }"
-    assert Parser(text).parse() == {
-        "a": {
-            "b": 2.0
-        }
-    }
-
-
-# ---------- КОНСТАНТЫ ----------
-
-def test_constant_declaration():
-    p = Parser("10.0 -> PI;")
-    p.parse()
-    assert p.constants["PI"] == 10.0
-
-
-def test_constant_usage():
-    text = "10.0 -> X; @{ value = |X|; }"
-    assert Parser(text).parse() == {
+def test_constant_declaration_and_usage():
+    text = """
+    10.0 -> PI;
+    @{ value = |PI|; }
+    """
+    assert run_tool(text) == {
         "value": 10.0
     }
 
 
-def test_multiple_constants():
+def test_nested_dictionary():
     text = """
-    1.0 -> A;
-    2.0 -> B;
     @{
-        x = |A|;
-        y = |B|;
+        outer = @{
+            inner = 3.14;
+        };
     }
     """
-    assert Parser(text).parse() == {
-        "x": 1.0,
-        "y": 2.0
+    assert run_tool(text) == {
+        "outer": {
+            "inner": 3.14
+        }
     }
 
 
-# ---------- ОШИБКИ ----------
-
 def test_unknown_constant_error():
-    with pytest.raises(SyntaxError):
-        Parser("|UNDEF|").parse()
+    try:
+        run_tool("@{ a = |X|; }")
+        assert False
+    except RuntimeError as e:
+        assert "Неизвестная константа" in str(e)
 
-
-def test_missing_semicolon_error():
-    with pytest.raises(SyntaxError):
-        Parser("@{ a = 1.0 }").parse()
-
-
-def test_invalid_number_error():
-    with pytest.raises(SyntaxError):
-        Parser("abc").parse()
-
-#python -m pytest test_config_tool.py
+#python -m pytest

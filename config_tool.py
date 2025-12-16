@@ -1,150 +1,97 @@
+from lark import Lark, Transformer, v_args
 import argparse
-import re
 import yaml
 import sys
 
+# ---------------- GRAMMAR ----------------
 
-class SyntaxError(Exception):
-    pass
+grammar = r"""
+start: statement*
 
+statement: value "->" NAME ";"   -> const_decl
+         | value                  -> expr
 
-class Parser:
-    def __init__(self, text: str):
-        self.text = text
-        self.pos = 0
+?value: dict
+      | NUMBER                    -> number
+      | "|" NAME "|"              -> const_ref
+
+dict: "@{" pair* "}"
+
+pair: NAME "=" value ";"
+
+NAME: /[_a-zA-Z]+/
+NUMBER: /\d+(\.\d+)?/
+
+%import common.WS
+%ignore WS
+"""
+
+# ---------------- TRANSFORMER ----------------
+
+@v_args(inline=True)
+class ConfigTransformer(Transformer):
+    def __init__(self):
         self.constants = {}
 
-    # ------------------ ВСПОМОГАТЕЛЬНЫЕ ------------------
+    def start(self, *statements):
+        # результат всей программы — последнее выражение
+        if not statements:
+            return {}
+        return statements[-1]
 
-    def skip_ws(self):
-        while self.pos < len(self.text) and self.text[self.pos].isspace():
-            self.pos += 1
+    def number(self, token):
+        return float(token)
 
-    def error(self, message):
-        raise SyntaxError(f"{message} (позиция {self.pos})")
-
-    # ------------------ ПАРСИНГ ------------------
-
-    def parse_number(self):
-        m = re.match(r"\d+\.\d*", self.text[self.pos:])
-        if not m:
-            self.error("Ожидалось число")
-        value = float(m.group())
-        self.pos += len(m.group())
-        return value
-
-    def parse_name(self):
-        m = re.match(r"[_a-zA-Z]+", self.text[self.pos:])
-        if not m:
-            self.error("Ожидалось имя")
-        name = m.group()
-        self.pos += len(name)
-        return name
-
-    def parse_value(self):
-        self.skip_ws()
-
-        if self.text.startswith('@{', self.pos):
-            return self.parse_dict()
-
-        if self.text.startswith('|', self.pos):
-            self.pos += 1
-            name = self.parse_name()
-            if self.pos >= len(self.text) or self.text[self.pos] != '|':
-                self.error("Ожидался '|'")
-            self.pos += 1
-            if name not in self.constants:
-                self.error(f"Неизвестная константа {name}")
-            return self.constants[name]
-
-        return self.parse_number()
-
-    def parse_dict(self):
+    def dict(self, *pairs):
         result = {}
-        self.pos += 2  # @{
-
-        while True:
-            self.skip_ws()
-
-            if self.pos >= len(self.text):
-                self.error("Неожиданный конец файла в словаре")
-
-            if self.text[self.pos] == '}':
-                self.pos += 1
-                return result
-
-            key = self.parse_name()
-            self.skip_ws()
-
-            if self.pos >= len(self.text) or self.text[self.pos] != '=':
-                self.error("Ожидался '='")
-            self.pos += 1
-
-            value = self.parse_value()
-            self.skip_ws()
-
-            if self.pos >= len(self.text) or self.text[self.pos] != ';':
-                self.error("Ожидался ';'")
-            self.pos += 1
-
-            result[key] = value
-
-    # ------------------ ИНСТРУКЦИИ ------------------
-
-    def parse_statement(self):
-        self.skip_ws()
-        value = self.parse_value()
-        self.skip_ws()
-
-        if self.text.startswith('->', self.pos):
-            self.pos += 2
-            self.skip_ws()
-            name = self.parse_name()
-            if self.pos >= len(self.text) or self.text[self.pos] != ';':
-                self.error("Ожидался ';' после объявления константы")
-            self.pos += 1
-            self.constants[name] = value
-            return None
-
-        return value
-
-    def parse(self):
-        result = None
-        while self.pos < len(self.text):
-            stmt = self.parse_statement()
-            if stmt is not None:
-                result = stmt
-            self.skip_ws()
+        for k, v in pairs:
+            result[k] = v
         return result
 
+    def pair(self, name, value):
+        return str(name), value
 
-# ------------------ CLI ------------------
+    def const_decl(self, value, name):
+        self.constants[str(name)] = value
+        return value
+
+    def const_ref(self, name):
+        name = str(name)
+        if name not in self.constants:
+            raise SyntaxError(f"Неизвестная константа {name}")
+        return self.constants[name]
+
+    def expr(self, value):
+        return value
+
+# ---------------- CLI ----------------
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Инструмент трансляции учебного конфигурационного языка в YAML"
-    )
-    parser.add_argument('--input', required=True, help='Входной файл')
-    parser.add_argument('--output', required=True, help='Выходной YAML-файл')
+    parser = argparse.ArgumentParser(description="Educational configuration language tool")
+    parser.add_argument("--input", required=True, help="Input config file")
+    parser.add_argument("--output", required=True, help="Output YAML file")
     args = parser.parse_args()
 
     try:
-        with open(args.input, 'r', encoding='utf-8') as f:
+        with open(args.input, "r", encoding="utf-8") as f:
             text = f.read()
 
-        parser = Parser(text)
-        data = parser.parse()
+        parser_lark = Lark(grammar, start="start")
+        tree = parser_lark.parse(text)
 
-        with open(args.output, 'w', encoding='utf-8') as f:
-            yaml.dump(data, f, allow_unicode=True)
+        transformer = ConfigTransformer()
+        result = transformer.transform(tree)
 
-    except SyntaxError as e:
+        with open(args.output, "w", encoding="utf-8") as f:
+            yaml.dump(result, f, allow_unicode=True)
+
+    except Exception as e:
         print(f"Синтаксическая ошибка: {e}")
         sys.exit(1)
 
+# ---------------- ENTRY POINT ----------------
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
 
 #python config_tool.py --input config.txt --output result.yaml
-
